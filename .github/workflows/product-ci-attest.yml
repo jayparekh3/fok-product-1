@@ -1,0 +1,45 @@
+# Trusted attestation for a FirstOfKind product repository (installed by a HUMAN as
+# .github/workflows/product-ci-attest.yml on the default branch; pinned in the signed approvals).
+# workflow_run ALWAYS runs the default-branch copy of this file, so an agent branch cannot alter it. This job never
+# checks out or executes agent code: it checks out the DEFAULT branch (for ci/attest.py, also protected), downloads the
+# test job's results.json and verifies everything else through the GitHub API before signing.
+name: product-ci-attest
+on:
+  workflow_run:
+    workflows: ["product-ci"]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+  statuses: write
+jobs:
+  attest:
+    if: startsWith(github.event.workflow_run.head_branch, 'agent/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: attestation          # optional GitHub environment holding the secret (no reviewers needed)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install --quiet cryptography==50.0.1
+      - name: Verify and sign
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ATTEST_KEY_PEM: ${{ secrets.FOK_ATTEST_KEY_PEM }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python -I ci/attest.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: attestation-${{ github.event.workflow_run.head_sha }}
+          path: attestation.json
+          retention-days: 30

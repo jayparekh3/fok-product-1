@@ -1,0 +1,42 @@
+# Trusted CI for a FirstOfKind product repository. Installed by a HUMAN as .github/workflows/product-ci.yml on the
+# default branch; agents can never change .github/** (refused by the organization, by the egress gateway and, with
+# CODEOWNERS + branch protection, by GitHub). Its SHA-256 is pinned in the founder's signed `engineering` approvals,
+# and every attestation binds it.
+#
+# Two separate workflows run, so agent code and the signing key never meet:
+#   product-ci (this file, `test` job): runs on pushes to agent/** with NO secrets and a read-only token. It checks out
+#     the agent's commit, runs the planned tests and uploads results.json. Agent code runs here, and only here.
+#   product-ci-attest (product-ci-attest.yml): triggered by workflow_run, which always executes the DEFAULT-BRANCH copy
+#     of the workflow. It never checks out agent code; it downloads results.json, re-reads the commit, tree and workflow
+#     file through the API, refuses if the agent branch's workflow differs from the trusted one, and only then signs.
+name: product-ci
+on:
+  push:
+    branches: ["agent/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Planned tests (unit + protected acceptance tests)
+        run: |
+          set +e
+          python -I -m unittest discover -s . -p "test_*.py" > unit.txt 2>&1
+          UNIT_EXIT=$?
+          python -I -m unittest discover -s acceptance -p "test_*.py" > acceptance.txt 2>&1
+          ACC_EXIT=$?
+          export UNIT_EXIT ACC_EXIT
+          python -I -c 'import json,os;json.dump({"commit":os.environ["GITHUB_SHA"],"unit_exit":int(os.environ["UNIT_EXIT"]),"acceptance_exit":int(os.environ["ACC_EXIT"]),"summary":open("unit.txt").read()[-4000:]+"\n---\n"+open("acceptance.txt").read()[-4000:]},open("results.json","w"))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results.json
+          retention-days: 7
